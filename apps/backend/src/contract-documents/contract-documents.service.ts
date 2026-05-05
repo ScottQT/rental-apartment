@@ -13,6 +13,19 @@ import { PrismaService } from "../prisma/prisma.service";
 import type { CreateContractDocumentDto } from "./dto/create-contract-document.dto";
 import type { SendContractDocumentDto } from "./dto/send-contract-document.dto";
 import type { UpdateContractDocumentDto } from "./dto/update-contract-document.dto";
+import {
+  EN_RENTAL_LEGAL_TEMPLATE_HTML,
+  EN_RENTAL_LEGAL_TEMPLATE_NAME,
+} from "./templates/en-rental-legal.template";
+import {
+  VN_RENTAL_LEGAL_TEMPLATE_HTML,
+  VN_RENTAL_LEGAL_TEMPLATE_NAME,
+} from "./templates/vn-rental-legal.template";
+
+const DEPRECATED_CONTRACT_TEMPLATE_NAMES = [
+  "Short agreement (EN)",
+  "Standard lease (VN) — ngắn",
+] as const;
 
 function addYears(d: Date, y: number) {
   const x = new Date(d);
@@ -34,26 +47,21 @@ export class ContractDocumentsService {
     private readonly chatService: ChatService,
   ) {}
 
+  private async ensureTemplateByName(name: string, content: string, createdBy = "system") {
+    const hit = await this.prisma.contractTemplate.findFirst({ where: { name } });
+    if (!hit) {
+      await this.prisma.contractTemplate.create({
+        data: { name, content, created_by: createdBy },
+      });
+    }
+  }
+
   async ensureDefaultTemplates() {
-    const n = await this.prisma.contractTemplate.count();
-    if (n > 0) return;
-    await this.prisma.contractTemplate.createMany({
-      data: [
-        {
-          name: "Standard lease (VN)",
-          created_by: "system",
-          content: `<h1>Hợp đồng thuê phòng</h1>
-<p>Bên A (Chủ nhà) và Bên B <strong>{{tenant_name}}</strong> thống nhất thuê phòng <strong>{{room_name}}</strong> với giá <strong>{{price}}</strong> VND/tháng.</p>
-<p>Điều khoản chi tiết…</p>`,
-        },
-        {
-          name: "Short agreement (EN)",
-          created_by: "system",
-          content: `<h1>Rental agreement</h1>
-<p>Tenant <strong>{{tenant_name}}</strong> agrees to rent <strong>{{room_name}}</strong> at <strong>{{price}}</strong> per month.</p>`,
-        },
-      ],
+    await this.prisma.contractTemplate.deleteMany({
+      where: { name: { in: [...DEPRECATED_CONTRACT_TEMPLATE_NAMES] } },
     });
+    await this.ensureTemplateByName(VN_RENTAL_LEGAL_TEMPLATE_NAME, VN_RENTAL_LEGAL_TEMPLATE_HTML);
+    await this.ensureTemplateByName(EN_RENTAL_LEGAL_TEMPLATE_NAME, EN_RENTAL_LEGAL_TEMPLATE_HTML);
   }
 
   async listTemplates() {
@@ -66,6 +74,7 @@ export class ContractDocumentsService {
   }
 
   async getTemplate(id: string) {
+    await this.ensureDefaultTemplates();
     const t = await this.prisma.contractTemplate.findUnique({
       where: { id },
       select: { id: true, name: true, content: true },
@@ -154,9 +163,23 @@ export class ContractDocumentsService {
     const doc = await this.prisma.contractDocument.findUnique({
       where: { id },
       include: {
-        room: { select: { id: true, name: true, base_price: true, property: { select: { name: true } } } },
+        room: {
+          select: {
+            id: true,
+            name: true,
+            base_price: true,
+            address: true,
+            property: { select: { name: true, address: true } },
+          },
+        },
         tenant: { select: { id: true, email: true, phone: true } },
-        landlord: { select: { id: true, user_id: true } },
+        landlord: {
+          select: {
+            id: true,
+            user_id: true,
+            user: { select: { email: true, phone: true } },
+          },
+        },
       },
     });
     if (!doc) throw new NotFoundException("Contract document not found");
@@ -174,8 +197,14 @@ export class ContractDocumentsService {
     }
 
     const { landlord, ...rest } = doc;
-    void landlord;
-    return { data: rest };
+    const landlord_name =
+      landlord.user.email ?? landlord.user.phone ?? "—";
+    return {
+      data: {
+        ...rest,
+        landlord_name,
+      },
+    };
   }
 
   async listForLandlord(currentUser: RequestUser) {

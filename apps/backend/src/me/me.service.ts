@@ -64,6 +64,18 @@ export class MeService {
             created_at: true,
           },
         },
+        nonRenewalRequests: {
+          orderBy: { created_at: "desc" },
+          take: 1,
+          select: {
+            id: true,
+            tenant_message: true,
+            status: true,
+            landlord_note: true,
+            responded_at: true,
+            created_at: true,
+          },
+        },
       },
       orderBy: { created_at: "desc" },
     });
@@ -76,6 +88,7 @@ export class MeService {
           landlord: null,
           recentInvoices: [] as const,
           latestInvoice: null,
+          nonRenewalRequest: null,
         },
       };
     }
@@ -122,6 +135,17 @@ export class MeService {
               year: contract.invoices[0].year,
               dueDate: contract.invoices[0].due_date?.toISOString() ?? null,
               createdAt: contract.invoices[0].created_at.toISOString(),
+            }
+          : null,
+        nonRenewalRequest: contract.nonRenewalRequests[0]
+          ? {
+              id: contract.nonRenewalRequests[0].id,
+              tenantMessage: contract.nonRenewalRequests[0].tenant_message,
+              status: contract.nonRenewalRequests[0].status.toLowerCase(),
+              landlordNote: contract.nonRenewalRequests[0].landlord_note,
+              respondedAt:
+                contract.nonRenewalRequests[0].responded_at?.toISOString() ?? null,
+              createdAt: contract.nonRenewalRequests[0].created_at.toISOString(),
             }
           : null,
       },

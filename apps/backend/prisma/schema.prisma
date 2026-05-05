@@ -30,6 +30,12 @@ enum ContractStatus {
   ENDED
 }
 
+enum NonRenewalRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
 enum InvoiceStatus {
   UNPAID
   PAID
@@ -169,18 +175,20 @@ model Conversation {
 }
 
 model Offer {
-  id              String      @id @default(cuid())
-  conversation_id String
-  sender_id       String
-  price           Int
-  deposit         Int
-  status          OfferStatus @default(PENDING)
-  created_at      DateTime    @default(now())
-  updated_at      DateTime    @updatedAt
+  id                String      @id @default(cuid())
+  conversation_id   String
+  sender_id         String
+  price             Int
+  deposit           Int
+  status            OfferStatus @default(PENDING)
+  lease_contract_id String?     @unique
+  created_at        DateTime    @default(now())
+  updated_at        DateTime    @updatedAt
 
-  conversation Conversation @relation(fields: [conversation_id], references: [id], onDelete: Cascade)
-  sender       User           @relation(fields: [sender_id], references: [id], onDelete: Cascade)
-  message      Message?
+  conversation  Conversation @relation(fields: [conversation_id], references: [id], onDelete: Cascade)
+  sender        User         @relation(fields: [sender_id], references: [id], onDelete: Cascade)
+  message       Message?
+  leaseContract Contract?    @relation("OfferToLeaseContract", fields: [lease_contract_id], references: [id], onDelete: SetNull)
 
   @@index([conversation_id])
   @@index([status])
@@ -356,28 +364,63 @@ model ContractDocumentDeposit {
 }
 
 model Contract {
-  id          String         @id @default(cuid())
-  landlord_id String
-  room_id     String
-  tenant_id   String
-  start_date  DateTime
-  end_date    DateTime
-  status      ContractStatus @default(ACTIVE)
-  deposit_amount Int
-  deposit_refunded Int? @default(0)
-  created_at  DateTime       @default(now())
-  updated_at  DateTime       @updatedAt
+  id               String         @id @default(cuid())
+  landlord_id      String
+  room_id          String
+  tenant_id        String
+  start_date       DateTime
+  end_date         DateTime
+  status           ContractStatus @default(ACTIVE)
+  deposit_amount   Int
+  deposit_paid     Boolean        @default(false)
+  deposit_refunded Int?           @default(0)
+  created_at       DateTime       @default(now())
+  updated_at       DateTime       @updatedAt
 
-  landlord            LandlordProfile   @relation(fields: [landlord_id], references: [id], onDelete: Restrict)
-  room                Room              @relation(fields: [room_id], references: [id], onDelete: Restrict)
-  tenant              User              @relation("ContractTenant", fields: [tenant_id], references: [id], onDelete: Restrict)
+  landlord            LandlordProfile         @relation(fields: [landlord_id], references: [id], onDelete: Restrict)
+  room                Room                    @relation(fields: [room_id], references: [id], onDelete: Restrict)
+  tenant              User                    @relation("ContractTenant", fields: [tenant_id], references: [id], onDelete: Restrict)
   members             ContractMember[]
   invoices            Invoice[]
-  originatingDocument ContractDocument? @relation("LeaseFromDocument")
+  originatingDocument ContractDocument?       @relation("LeaseFromDocument")
+  sourceOffer         Offer?                  @relation("OfferToLeaseContract")
+  leaseDepositPayments ContractLeaseDeposit[]
+  nonRenewalRequests  ContractNonRenewalRequest[]
 
   @@index([landlord_id])
   @@index([room_id])
   @@index([tenant_id])
+  @@index([status])
+}
+
+model ContractLeaseDeposit {
+  id           String          @id @default(cuid())
+  contract_id  String
+  method       PaymentMethod
+  status       PaymentStatus
+  amount       Int
+  external_ref String?
+  created_at   DateTime        @default(now())
+
+  contract Contract @relation(fields: [contract_id], references: [id], onDelete: Cascade)
+
+  @@index([contract_id])
+}
+
+/** Người thuê xin không gia hạn; chủ nhà phản hồi đồng ý / không + ghi chú. */
+model ContractNonRenewalRequest {
+  id             String                   @id @default(cuid())
+  contract_id    String
+  tenant_message String?                  @db.Text
+  status         NonRenewalRequestStatus  @default(PENDING)
+  landlord_note  String?                  @db.Text
+  responded_at   DateTime?
+  created_at     DateTime                 @default(now())
+  updated_at     DateTime                 @updatedAt
+
+  contract Contract @relation(fields: [contract_id], references: [id], onDelete: Cascade)
+
+  @@index([contract_id])
   @@index([status])
 }
 

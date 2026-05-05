@@ -1,6 +1,6 @@
-import { IsUUID } from "class-validator";
+import { IsPrismaId } from "../../common/validators/is-prisma-id.decorator";
 
 export class SendContractDocumentDto {
-  @IsUUID()
+  @IsPrismaId()
   conversationId!: string;
 }

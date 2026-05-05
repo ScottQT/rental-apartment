@@ -6,7 +6,13 @@ import {
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
-import { ContractDocumentStatus, MessageType, OfferStatus, Prisma } from "@prisma/client";
+import {
+  ContractDocumentStatus,
+  ContractStatus,
+  MessageType,
+  OfferStatus,
+  Prisma,
+} from "@prisma/client";
 import { ContractsService } from "../contracts/contracts.service";
 import type { RequestUser } from "../common/http/request-user";
 import { Role } from "../common/auth/roles";
@@ -19,6 +25,25 @@ function addYears(d: Date, y: number) {
   x.setFullYear(x.getFullYear() + y);
   return x;
 }
+
+/** Include on Message / nested include for offer rows in chat. */
+const OFFER_REL_FOR_MESSAGE = {
+  select: {
+    id: true,
+    price: true,
+    deposit: true,
+    status: true,
+    sender_id: true,
+    lease_contract_id: true,
+    leaseContract: {
+      select: {
+        id: true,
+        deposit_amount: true,
+        deposit_paid: true,
+      },
+    },
+  },
+} as const;
 
 @Injectable()
 export class ChatService {
@@ -311,15 +336,7 @@ export class ChatService {
         contract_document_id: true,
         client_id: true,
         created_at: true,
-        offer: {
-          select: {
-            id: true,
-            price: true,
-            deposit: true,
-            status: true,
-            sender_id: true,
-          },
-        },
+        offer: OFFER_REL_FOR_MESSAGE,
         contractDocument: {
           select: {
             id: true,
@@ -354,6 +371,12 @@ export class ChatService {
       deposit: number;
       status: OfferStatus;
       sender_id: string;
+      lease_contract_id: string | null;
+      leaseContract?: {
+        id: string;
+        deposit_amount: number;
+        deposit_paid: boolean;
+      } | null;
     } | null;
     contractDocument: {
       id: string;
@@ -388,18 +411,27 @@ export class ChatService {
       clientId: m.client_id,
       createdAt: m.created_at.toISOString(),
       offer: m.offer
-        ? {
-            id: m.offer.id,
-            price: m.offer.price,
-            deposit: m.offer.deposit,
-            status: m.offer.status.toLowerCase(),
-            senderId: m.offer.sender_id,
-          }
+        ? (() => {
+            const leaseId = m.offer.lease_contract_id;
+            const depositAmt =
+              m.offer.leaseContract?.deposit_amount ??
+              (leaseId && m.offer.status === OfferStatus.ACCEPTED ? m.offer.deposit : 0);
+            const depositPaid = m.offer.leaseContract?.deposit_paid ?? false;
+            return {
+              id: m.offer.id,
+              price: m.offer.price,
+              deposit: m.offer.deposit,
+              status: m.offer.status.toLowerCase(),
+              senderId: m.offer.sender_id,
+              leaseContractId: leaseId,
+              requiresDepositPayment: Boolean(leaseId && depositAmt > 0 && !depositPaid),
+            };
+          })()
         : null,
       contract:
         m.contractDocument || contractId
           ? {
-              id: contractId ?? m.contractDocument!.id,
+              id: (contractId ?? m.contractDocument?.id) as string,
               status: m.contractDocument
                 ? m.contractDocument.status.toLowerCase()
                 : "sent",
@@ -445,7 +477,7 @@ export class ChatService {
           client_id: dto.client_id ?? null,
         },
         include: {
-          offer: true,
+          offer: OFFER_REL_FOR_MESSAGE,
           contractDocument: {
             select: {
               id: true,
@@ -474,7 +506,7 @@ export class ChatService {
           const existing = await this.prisma.message.findFirst({
             where: { conversation_id: conversationId, client_id: dto.client_id },
             include: {
-              offer: true,
+              offer: OFFER_REL_FOR_MESSAGE,
               contractDocument: {
                 select: {
                   id: true,
@@ -500,12 +532,39 @@ export class ChatService {
       select: {
         tenant_id: true,
         landlord_user_id: true,
+        room_id: true,
         room: { select: { name: true, property: { select: { name: true } } } },
       },
     });
     if (!c) throw new NotFoundException("Conversation not found");
     if (c.tenant_id !== tenantId) {
       throw new ForbiddenException("Only tenant can create an offer");
+    }
+
+    const acceptedDoc = await this.prisma.contractDocument.findFirst({
+      where: {
+        room_id: c.room_id,
+        tenant_id: c.tenant_id,
+        status: ContractDocumentStatus.ACCEPTED,
+      },
+      select: { id: true },
+    });
+    if (acceptedDoc) {
+      throw new BadRequestException(
+        "Rental contract has already been accepted; you cannot send a new price offer",
+      );
+    }
+
+    const activeLease = await this.prisma.contract.findFirst({
+      where: {
+        room_id: c.room_id,
+        tenant_id: c.tenant_id,
+        status: ContractStatus.ACTIVE,
+      },
+      select: { id: true },
+    });
+    if (activeLease) {
+      throw new BadRequestException("You already have an active lease for this room");
     }
 
     const createdMsg = await this.prisma.$transaction(async (tx) => {
@@ -527,7 +586,7 @@ export class ChatService {
           offer_id: o.id,
         },
         include: {
-          offer: true,
+          offer: OFFER_REL_FOR_MESSAGE,
           contractDocument: {
             select: {
               id: true,
@@ -590,7 +649,7 @@ export class ChatService {
 
     const landlordUser: RequestUser = { sub: landlordUserId, role: Role.LANDLORD };
 
-    await this.contractsService.create(landlordUser, {
+    const { data: lease } = await this.contractsService.create(landlordUser, {
       roomId: conv.room_id,
       tenantId: conv.tenant_id,
       startDate: start.toISOString(),
@@ -598,10 +657,15 @@ export class ChatService {
       depositAmount: offer.deposit,
     });
 
+    const requiresDepositPayment = offer.deposit > 0;
+
     await this.prisma.$transaction([
       this.prisma.offer.update({
         where: { id: offerId },
-        data: { status: OfferStatus.ACCEPTED },
+        data: {
+          status: OfferStatus.ACCEPTED,
+          lease_contract_id: lease.id,
+        },
       }),
       this.prisma.room.update({
         where: { id: conv.room_id },
@@ -614,12 +678,16 @@ export class ChatService {
         {
           user_id: conv.tenant_id,
           title: "Offer accepted",
-          body: "Your rent offer was accepted and a contract was created.",
+          body: requiresDepositPayment
+            ? "Your rent offer was accepted. Please pay the contract deposit in chat."
+            : "Your rent offer was accepted and a contract was created.",
         },
         {
           user_id: landlordUserId,
           title: "Offer accepted",
-          body: "You accepted a rent offer; contract created.",
+          body: requiresDepositPayment
+            ? "You accepted a rent offer. Tenant should pay the deposit next."
+            : "You accepted a rent offer; contract created.",
         },
       ],
     });
@@ -627,7 +695,7 @@ export class ChatService {
     const updated = await this.prisma.message.findFirst({
       where: { offer_id: offerId },
       include: {
-        offer: true,
+        offer: OFFER_REL_FOR_MESSAGE,
         contractDocument: {
           select: {
             id: true,
@@ -650,6 +718,8 @@ export class ChatService {
       data: {
         offerId,
         status: "accepted",
+        leaseContractId: lease.id,
+        requiresDepositPayment,
         message: updated ? this.serializeMessage(updated) : null,
       },
     };
@@ -676,7 +746,7 @@ export class ChatService {
     const msg = await this.prisma.message.findFirst({
       where: { offer_id: offerId },
       include: {
-        offer: true,
+        offer: OFFER_REL_FOR_MESSAGE,
         contractDocument: {
           select: {
             id: true,

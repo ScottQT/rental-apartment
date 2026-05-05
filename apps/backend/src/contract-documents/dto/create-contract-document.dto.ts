@@ -1,15 +1,17 @@
-import { Type } from "class-transformer";
-import { IsInt, IsISO8601, IsOptional, IsString, IsUUID, MaxLength, Min } from "class-validator";
+import { Transform, Type } from "class-transformer";
+import { IsInt, IsISO8601, IsOptional, IsString, MaxLength, Min } from "class-validator";
+import { IsPrismaId } from "../../common/validators/is-prisma-id.decorator";
 
 export class CreateContractDocumentDto {
-  @IsUUID()
+  @IsPrismaId()
   roomId!: string;
 
-  @IsUUID()
+  @IsPrismaId()
   tenantId!: string;
 
+  @Transform(({ value }) => (value === "" || value === null ? undefined : value))
   @IsOptional()
-  @IsUUID()
+  @IsPrismaId()
   templateId?: string;
 
   /** HTML body when starting from scratch or overriding template */

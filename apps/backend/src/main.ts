@@ -80,7 +80,8 @@ async function bootstrap() {
   const document = SwaggerModule.createDocument(app, swaggerConfig);
   SwaggerModule.setup("docs", app, document);
 
-  await app.listen(process.env.PORT ?? 3000);
+  // Cùng mặc định với apps/user api-client (localhost:3001) và apps/backend/.env.example
+  await app.listen(process.env.PORT ?? 3001);
 }
 
 bootstrap().catch((err: unknown) => {

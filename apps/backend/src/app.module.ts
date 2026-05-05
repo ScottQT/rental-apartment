@@ -17,14 +17,17 @@ import { TenantsModule } from "./tenants/tenants.module";
 import { MeModule } from "./me/me.module";
 import { ContractDocumentsModule } from "./contract-documents/contract-documents.module";
 import { PaymentsModule } from "./payments/payments.module";
+import { NonRenewalModule } from "./non-renewal/non-renewal.module";
 import { AppController } from "./app.controller";
 import { AppService } from "./app.service";
+import { AdminModule } from "./admin/admin.module";
 
 @Module({
   imports: [
     ScheduleModule.forRoot(),
     PrismaModule,
     AuthModule,
+    AdminModule,
     ActivitiesModule,
     RevenueModule,
     InvoicesModule,
@@ -34,6 +37,7 @@ import { AppService } from "./app.service";
     ChatModule,
     ContractDocumentsModule,
     PaymentsModule,
+    NonRenewalModule,
     ContractsModule,
     LandlordModule,
     TenantsModule,
